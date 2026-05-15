@@ -1,0 +1,23 @@
+name: Validate YAML
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'templates/**/*.yaml'
+      - '.github/workflows/validate-yaml.yml'
+  pull_request:
+    paths:
+      - 'templates/**/*.yaml'
+      - '.github/workflows/validate-yaml.yml'
+
+jobs:
+  yaml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse Zabbix template (syntax only)
+        run: |
+          ruby -ryaml -e "YAML.load_file('templates/template_nextcloud_http.yaml')"
+          echo "OK: templates/template_nextcloud_http.yaml"

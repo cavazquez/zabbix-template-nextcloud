@@ -1,0 +1,1174 @@
+zabbix_export:
+  version: '6.4'
+  template_groups:
+    - uuid: 1c58063f2c13443e85430591a12b555f
+      name: Templates/Applications
+  templates:
+    - uuid: 704d3ef77a764c70a2ed8c2f127eb56f
+      template: 'Nextcloud by HTTP'
+      name: 'Nextcloud by HTTP'
+      description: |
+        Monitors a Nextcloud instance through the OCS ServerInfo API (app serverinfo).
+
+        A single HTTP agent item polls the API; dependent items extract metrics with JSONPath preprocessing.
+
+        Requirements:
+        - Zabbix 6.4 or newer (HTTP agent + dependent items)
+        - Nextcloud app "Monitoring" (serverinfo) enabled
+        - NC-Token on the server (occ config:app:set serverinfo token --value ...)
+
+        Macros (set per host):
+        - {$NEXTCLOUD.URL} — base URL with scheme (https://...)
+        - {$NEXTCLOUD.TOKEN} — NC-Token header value
+        - {$NEXTCLOUD.API.QUERY} — API query string
+      groups:
+        - name: Templates/Applications
+      tags:
+        - tag: Application
+          value: Nextcloud
+      items:
+        - uuid: da00ef5385d443409f1ab5b08d4e8d3d
+          name: 'Get serverinfo'
+          type: HTTP_AGENT
+          key: nextcloud.serverinfo.get
+          delay: 5m
+          history: 1h
+          value_type: TEXT
+          description: 'Polls the Nextcloud OCS ServerInfo API (JSON). All dependent metrics are derived from this item.'
+          url: '{$NEXTCLOUD.URL}/ocs/v2.php/apps/serverinfo/api/v1/info?{$NEXTCLOUD.API.QUERY}'
+          headers:
+            - name: NC-Token
+              value: '{$NEXTCLOUD.TOKEN}'
+            - name: OCS-APIRequest
+              value: 'true'
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: fb46d66ffb384a0a95dc82afdf581388
+              expression: 'nodata(/Nextcloud by HTTP/nextcloud.serverinfo.get,30m)=1'
+              name: 'Nextcloud: Failed to fetch serverinfo'
+              event_name: 'Nextcloud: Failed to fetch serverinfo (no data for 30m)'
+              priority: HIGH
+              description: 'Zabbix has not received data from the ServerInfo API for 30 minutes.'
+              tags:
+                - tag: scope
+                  value: availability
+
+        - uuid: 2890591b655e448db0c188918273e375
+          name: 'Nextcloud version'
+          type: DEPENDENT
+          key: nextcloud.version
+          delay: '0'
+          value_type: CHAR
+          description: 'Installed Nextcloud version.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.version'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 59221f35d5f741a3ba31895869d04bfd
+          name: 'Debug mode enabled'
+          type: DEPENDENT
+          key: nextcloud.debug
+          delay: '0'
+          value_type: CHAR
+          description: 'Whether Nextcloud debug mode is enabled (yes/no).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.debug'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: cbc50aaf8d10420fbddb9f6a6f589f6e
+              expression: 'last(/Nextcloud by HTTP/nextcloud.debug)="yes"'
+              name: 'Nextcloud: Debug mode is enabled'
+              priority: WARNING
+              description: 'Debug mode should not be enabled in production.'
+              tags:
+                - tag: scope
+                  value: security
+
+        - uuid: 7983fd28d36447c4a432c95ab260b9d5
+          name: 'Disk free space'
+          type: DEPENDENT
+          key: nextcloud.freespace
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'Free disk space on the Nextcloud data directory filesystem.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.freespace'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: 44402920bbef41b2beb71bec541266a9
+              expression: 'last(/Nextcloud by HTTP/nextcloud.freespace)<{$NEXTCLOUD.DISK.FREE.MIN}'
+              name: 'Nextcloud: Low disk free space'
+              event_name: 'Nextcloud: Low disk free space (below {$NEXTCLOUD.DISK.FREE.MIN} B)'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: capacity
+
+        - uuid: 5ecb4b08b1d7489f8ca9441f412aca25
+          name: 'Memory total'
+          type: DEPENDENT
+          key: nextcloud.mem.total
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'Total system memory reported by serverinfo.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.mem_total'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 047495e36cca44bfacd4514c54ec89f8
+          name: 'Memory free'
+          type: DEPENDENT
+          key: nextcloud.mem.free
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'Free system memory reported by serverinfo.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.mem_free'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 5518e274a643437180f44018e3fe14b1
+          name: 'Memory utilization'
+          type: DEPENDENT
+          key: nextcloud.memory.utilization
+          delay: '0'
+          value_type: FLOAT
+          units: '%'
+          description: 'Percentage of memory in use ((total - free) / total).'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var d = JSON.parse(value).ocs.data.nextcloud.system;
+                  var total = Number(d.mem_total);
+                  var free = Number(d.mem_free);
+                  if (!total) return null;
+                  return Math.round((1 - free / total) * 10000) / 100;
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: 94001b504a5b4154a5240bdd2170f0fa
+              expression: 'last(/Nextcloud by HTTP/nextcloud.memory.utilization)>{$NEXTCLOUD.MEM.UTIL.MAX}'
+              name: 'Nextcloud: High memory utilization'
+              event_name: 'Nextcloud: High memory utilization (above {$NEXTCLOUD.MEM.UTIL.MAX}%)'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: performance
+
+        - uuid: 020830cbc0db4df685057b4351793e64
+          name: 'CPU load (1 min avg)'
+          type: DEPENDENT
+          key: nextcloud.cpuload.1m
+          delay: '0'
+          value_type: FLOAT
+          description: '1-minute CPU load average.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.cpuload[0]'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: 75692e15a4df47b9b9a293bb120e7663
+              expression: 'last(/Nextcloud by HTTP/nextcloud.cpuload.1m)>{$NEXTCLOUD.CPU.LOAD.MAX}*last(/Nextcloud by HTTP/nextcloud.cpunum)'
+              name: 'Nextcloud: High CPU load'
+              event_name: 'Nextcloud: High CPU load (1m avg > {$NEXTCLOUD.CPU.LOAD.MAX} × CPU cores)'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: performance
+
+        - uuid: 2ec2b3d8100846d38466f9b5074db6d2
+          name: 'CPU load (5 min avg)'
+          type: DEPENDENT
+          key: nextcloud.cpuload.5m
+          delay: '0'
+          value_type: FLOAT
+          description: '5-minute CPU load average.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.cpuload[1]'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: cca0d4d9ea84473fbc7c8dbc8dc2e3dc
+          name: 'CPU load (15 min avg)'
+          type: DEPENDENT
+          key: nextcloud.cpuload.15m
+          delay: '0'
+          value_type: FLOAT
+          description: '15-minute CPU load average.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.cpuload[2]'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: fac9cbc3c99b4281a9f4c5f66927abea
+          name: 'CPU cores'
+          type: DEPENDENT
+          key: nextcloud.cpunum
+          delay: '0'
+          description: 'Number of CPU threads (cpunum).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.cpunum'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: e1c2edffecdc4cbbbb49d276d9ca9ef6
+          name: 'Swap total'
+          type: DEPENDENT
+          key: nextcloud.swap.total
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'Total swap space in bytes (serverinfo reports MB × 1024).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.swap_total'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 41caf7ae51a044f2ab82f1d169e2572a
+          name: 'Swap free'
+          type: DEPENDENT
+          key: nextcloud.swap.free
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'Free swap space in bytes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.system.swap_free'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: e9bec2e90a2b4ef894822380ff742478
+          name: 'Number of users'
+          type: DEPENDENT
+          key: nextcloud.storage.users
+          delay: '0'
+          description: 'Registered user accounts.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.storage.num_users'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 83001377079c49e484da64e600603160
+          name: 'Disabled users'
+          type: DEPENDENT
+          key: nextcloud.storage.users.disabled
+          delay: '0'
+          description: 'Disabled user accounts.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.storage.num_disabled_users'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 621d72af75854c9399ba472a5a723d5d
+          name: 'Number of files'
+          type: DEPENDENT
+          key: nextcloud.storage.files
+          delay: '0'
+          description: 'Total files stored (updated periodically by serverinfo background job).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.storage.num_files'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: cc6eb67248c844f7a0cf152fce38358c
+          name: 'Appdata files'
+          type: DEPENDENT
+          key: nextcloud.storage.files.appdata
+          delay: '0'
+          description: 'Files in appdata storage.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.storage.num_files_appdata'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 2bb365bff0f3431eb856c0748f45ae61
+          name: 'Number of storages'
+          type: DEPENDENT
+          key: nextcloud.storage.storages
+          delay: '0'
+          description: 'Total configured storages.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.storage.num_storages'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 6587339dd72446eaa4ed050a991e94fc
+          name: 'Total shares'
+          type: DEPENDENT
+          key: nextcloud.shares.total
+          delay: '0'
+          description: 'Total number of shares.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.shares.num_shares'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: cebd9727d28c43499c46caac5b34bd8d
+          name: 'User shares'
+          type: DEPENDENT
+          key: nextcloud.shares.user
+          delay: '0'
+          description: 'Shares with users.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.shares.num_shares_user'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: f48f50d0f60f4a1c8cea12cb6018c8d2
+          name: 'Public link shares'
+          type: DEPENDENT
+          key: nextcloud.shares.link
+          delay: '0'
+          description: 'Public link shares.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.shares.num_shares_link'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 05a6d8e7928e4178be27077885133779
+          name: 'Group shares'
+          type: DEPENDENT
+          key: nextcloud.shares.groups
+          delay: '0'
+          description: 'Shares with groups.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.shares.num_shares_groups'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: cfb21475828140deb403975140ff47b0
+          name: 'Mail shares'
+          type: DEPENDENT
+          key: nextcloud.shares.mail
+          delay: '0'
+          description: 'Shares sent by mail.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.shares.num_shares_mail'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 2ded244348984371af49e2b03adee8b4
+          name: 'Public link shares without password'
+          type: DEPENDENT
+          key: nextcloud.shares.link_no_password
+          delay: '0'
+          description: 'Public link shares that do not require a password.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.nextcloud.shares.num_shares_link_no_password'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 73c1e47756bb48c2afdf3e55bf7f9eb9
+          name: 'Active users (5 minutes)'
+          type: DEPENDENT
+          key: nextcloud.users.active.5m
+          delay: '0'
+          description: 'Users active in the last 5 minutes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last5minutes'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 5b6f6799015d453ab3d9b6c835c0169f
+          name: 'Active users (1 hour)'
+          type: DEPENDENT
+          key: nextcloud.users.active.1h
+          delay: '0'
+          description: 'Users active in the last hour.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last1hour'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: a661a54cdacc4f8faf9f240075541c04
+          name: 'Active users (24 hours)'
+          type: DEPENDENT
+          key: nextcloud.users.active.24h
+          delay: '0'
+          description: 'Users active in the last 24 hours.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last24hours'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: a8c230e1f47149a7804c81ee4fea34be
+          name: 'Active users (7 days)'
+          type: DEPENDENT
+          key: nextcloud.users.active.7d
+          delay: '0'
+          description: 'Users active in the last 7 days.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last7days'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 7b80048dd4e94fc3a2d82f8d35403ef0
+          name: 'Active users (1 month)'
+          type: DEPENDENT
+          key: nextcloud.users.active.1month
+          delay: '0'
+          description: 'Users active in the last month.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last1month'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: e4686c9f5cce4fec9d101b62448933a8
+          name: 'Active users (3 months)'
+          type: DEPENDENT
+          key: nextcloud.users.active.3months
+          delay: '0'
+          description: 'Users active in the last 3 months.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last3months'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 3ab79c8488dc4cde8de6ecdea257fb2e
+          name: 'Active users (6 months)'
+          type: DEPENDENT
+          key: nextcloud.users.active.6months
+          delay: '0'
+          description: 'Users active in the last 6 months.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.last6months'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 673620a029074dd09c8b919c1b7c40df
+          name: 'Active users (1 year)'
+          type: DEPENDENT
+          key: nextcloud.users.active.1year
+          delay: '0'
+          description: 'Users active in the last year.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.activeUsers.lastyear'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 7abffe827afa483ebba86b7319775d39
+          name: 'Web server'
+          type: DEPENDENT
+          key: nextcloud.webserver
+          delay: '0'
+          value_type: CHAR
+          description: 'Web server software string.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.webserver'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 7d82fc8b09e644aa815d1d3b479cb6bd
+          name: 'PHP version'
+          type: DEPENDENT
+          key: nextcloud.php.version
+          delay: '0'
+          value_type: CHAR
+          description: 'PHP version used by Nextcloud.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.version'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 92f48c312d1b4678ad70a998a50266e0
+          name: 'PHP memory limit'
+          type: DEPENDENT
+          key: nextcloud.php.memory_limit
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'PHP memory_limit in bytes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.memory_limit'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 14a8d08a129946ad9210c5f76690131a
+          name: 'Database type'
+          type: DEPENDENT
+          key: nextcloud.db.type
+          delay: '0'
+          value_type: CHAR
+          description: 'Database engine type.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.database.type'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 2d7b21df64f14d9081f37a06ada0cf4a
+          name: 'Database version'
+          type: DEPENDENT
+          key: nextcloud.db.version
+          delay: '0'
+          value_type: CHAR
+          description: 'Database server version.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.database.version'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 6508e0fe734d43bfa840b08aa8e5acbd
+          name: 'Database size'
+          type: DEPENDENT
+          key: nextcloud.db.size
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'Nextcloud database size in bytes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.database.size'
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 87be5238331e4104a5f26c2f7adf9283
+          name: 'OPcache hit rate'
+          type: DEPENDENT
+          key: nextcloud.opcache.hit_rate
+          delay: '0'
+          value_type: FLOAT
+          units: '%'
+          description: 'Zend OPcache hit rate. Not collected if OPcache is disabled.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.opcache.opcache_statistics.opcache_hit_rate'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: f1f40414b0cf423e80f8bd4f8151b81f
+              expression: 'last(/Nextcloud by HTTP/nextcloud.opcache.hit_rate)<{$NEXTCLOUD.OPCACHE.HITRATE.MIN}'
+              name: 'Nextcloud: Low OPcache hit rate'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: performance
+
+        - uuid: 08772f2257124594b4cfc22358a3b34b
+          name: 'OPcache used memory'
+          type: DEPENDENT
+          key: nextcloud.opcache.mem.used
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'OPcache used memory. Not collected if OPcache is disabled.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.opcache.memory_usage.used_memory'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 2a2bc21a8e9b4e50ab2e9521ff21b1c2
+          name: 'OPcache cached scripts'
+          type: DEPENDENT
+          key: nextcloud.opcache.scripts
+          delay: '0'
+          description: 'Number of cached PHP scripts in OPcache.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.opcache.opcache_statistics.num_cached_scripts'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 76f663e0d69c4bd1a7f89a2699730a9d
+          name: 'OPcache hits'
+          type: DEPENDENT
+          key: nextcloud.opcache.hits
+          delay: '0'
+          description: 'OPcache cache hits.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.opcache.opcache_statistics.hits'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 9c69d054a18f447c9d8e144e22bb4d52
+          name: 'OPcache misses'
+          type: DEPENDENT
+          key: nextcloud.opcache.misses
+          delay: '0'
+          description: 'OPcache cache misses.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.opcache.opcache_statistics.misses'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 32d8c96b622c4e259bb28865c742daa1
+          name: 'APCu cache hits'
+          type: DEPENDENT
+          key: nextcloud.apcu.hits
+          delay: '0'
+          description: 'APCu cache hits. Not collected if APCu is disabled.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.apcu.cache.num_hits'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 6df513acdcf94ffcaafa084d543473f4
+          name: 'APCu cache misses'
+          type: DEPENDENT
+          key: nextcloud.apcu.misses
+          delay: '0'
+          description: 'APCu cache misses. Not collected if APCu is disabled.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.apcu.cache.num_misses'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: c67474b63aeb4c5bb0463d58a5117f45
+          name: 'APCu cache entries'
+          type: DEPENDENT
+          key: nextcloud.apcu.entries
+          delay: '0'
+          description: 'Number of entries in the APCu cache.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.apcu.cache.num_entries'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 52579be26a11483eb7c734ede48e7a83
+          name: 'APCu memory size'
+          type: DEPENDENT
+          key: nextcloud.apcu.mem_size
+          delay: '0'
+          value_type: FLOAT
+          units: B
+          description: 'APCu cache memory size in bytes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.php.apcu.cache.mem_size'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: fa843501db5841779c55c9a0b656d811
+          name: 'PHP-FPM listen queue'
+          type: DEPENDENT
+          key: nextcloud.fpm.listen_queue
+          delay: '0'
+          description: 'Current FPM listen queue length. Requires PHP-FPM and fpm_get_status().'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["listen-queue"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: 3a20edee7269499e982cdb4635065a38
+              expression: 'last(/Nextcloud by HTTP/nextcloud.fpm.listen_queue)>0'
+              name: 'Nextcloud: PHP-FPM listen queue is not empty'
+              priority: WARNING
+              description: 'Requests are waiting in the FPM listen queue; consider increasing pm.max_children.'
+              tags:
+                - tag: scope
+                  value: performance
+
+        - uuid: 45af5866617b496bb36f1cc5859d0023
+          name: 'PHP-FPM max listen queue'
+          type: DEPENDENT
+          key: nextcloud.fpm.max_listen_queue
+          delay: '0'
+          description: 'Maximum FPM listen queue length since pool start.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["max-listen-queue"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: f01c164338db40b58c4b98a038fab9bc
+          name: 'PHP-FPM accepted connections'
+          type: DEPENDENT
+          key: nextcloud.fpm.accepted_conn
+          delay: '0'
+          description: 'Total accepted connections since pool start.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["accepted-conn"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 3e4e961750934d52a21df12fe781dde9
+          name: 'PHP-FPM active processes'
+          type: DEPENDENT
+          key: nextcloud.fpm.active_processes
+          delay: '0'
+          description: 'Active PHP-FPM worker processes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["active-processes"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 5080ec84425449afa72a2ec017be0d4d
+          name: 'PHP-FPM total processes'
+          type: DEPENDENT
+          key: nextcloud.fpm.total_processes
+          delay: '0'
+          description: 'Total PHP-FPM worker processes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["total-processes"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 5a06409a5d104b3c98b9925665734add
+          name: 'PHP-FPM max active processes'
+          type: DEPENDENT
+          key: nextcloud.fpm.max_active_processes
+          delay: '0'
+          description: 'Maximum active PHP-FPM processes since pool start.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["max-active-processes"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: fe1e51e570c141ac92be3522cae4fe1c
+          name: 'PHP-FPM idle processes'
+          type: DEPENDENT
+          key: nextcloud.fpm.idle_processes
+          delay: '0'
+          description: 'Idle PHP-FPM worker processes.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["idle-processes"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+        - uuid: 8b4cd38259524760b244b9bffb9972d9
+          name: 'PHP-FPM max children reached'
+          type: DEPENDENT
+          key: nextcloud.fpm.max_children_reached
+          delay: '0'
+          description: 'Times the maximum number of child processes was reached.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["max-children-reached"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+          triggers:
+            - uuid: 118e999769a342f5bf439b5df8b963e5
+              expression: 'last(/Nextcloud by HTTP/nextcloud.fpm.max_children_reached)>0'
+              name: 'Nextcloud: PHP-FPM max children reached'
+              priority: HIGH
+              description: 'PHP-FPM has reached pm.max_children at least once since pool start.'
+              tags:
+                - tag: scope
+                  value: performance
+
+        - uuid: 1d450d9469fe466ab25e03f81f924760
+          name: 'PHP-FPM slow requests'
+          type: DEPENDENT
+          key: nextcloud.fpm.slow_requests
+          delay: '0'
+          description: 'Number of slow requests logged by PHP-FPM.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.ocs.data.server.fpm["slow-requests"]'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: nextcloud.serverinfo.get
+          tags:
+            - tag: Application
+              value: Nextcloud
+
+      macros:
+        - macro: '{$NEXTCLOUD.URL}'
+          description: 'Nextcloud base URL without trailing slash (e.g. https://cloud.example.com).'
+        - macro: '{$NEXTCLOUD.API.QUERY}'
+          value: 'format=json&skipApps=true&skipUpdate=true'
+          description: 'Query string for the ServerInfo API. Default avoids external app-store/update checks. Use format=json only if you prefer the minimal query.'
+        - macro: '{$NEXTCLOUD.TOKEN}'
+          type: SECRET_TEXT
+          description: 'NC-Token. Set with: occ config:app:set serverinfo token --value yourtoken (Settings → Administration → Server info).'
+        - macro: '{$NEXTCLOUD.CPU.LOAD.MAX}'
+          value: '1'
+          description: 'Per-core 1-minute load threshold. Trigger: load_1m > this value × CPU core count (from serverinfo cpunum).'
+        - macro: '{$NEXTCLOUD.DISK.FREE.MIN}'
+          value: '5368709120'
+          description: 'Minimum free disk space in bytes (default 5 GiB).'
+        - macro: '{$NEXTCLOUD.MEM.UTIL.MAX}'
+          value: '90'
+          description: 'Maximum memory utilization percentage before warning.'
+        - macro: '{$NEXTCLOUD.OPCACHE.HITRATE.MIN}'
+          value: '95'
+          description: 'Minimum OPcache hit rate percentage before warning.'
+
+  graphs:
+    - uuid: 6f59c0f15c8e4c348ee16ac472664c27
+      name: 'Nextcloud: CPU load'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.cpuload.1m
+        - color: 2774A4
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.cpuload.5m
+        - color: F63100
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.cpuload.15m
+    - uuid: 61546e36122a4755b87238a35b06ac28
+      name: 'Nextcloud: Memory'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.mem.total
+        - color: 2774A4
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.mem.free
+    - uuid: 7a31cb21db14440b9207c86674e007df
+      name: 'Nextcloud: Active users'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.5m
+        - color: 2774A4
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.1h
+        - color: F63100
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.24h
+    - uuid: 9867fd7957b2411b9cc2278149987c99
+      name: 'Nextcloud: OPcache'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.opcache.hit_rate
+        - color: 2774A4
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.opcache.mem.used
+    - uuid: e5e53bcc25e14959be5830d641dd0e4f
+      name: 'Nextcloud: PHP-FPM processes'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.fpm.active_processes
+        - color: 2774A4
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.fpm.idle_processes
+        - color: F63100
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.fpm.listen_queue
+    - uuid: aaff4f761a244e998db18ec828e60e9d
+      name: 'Nextcloud: Active users (extended)'
+      graph_items:
+        - color: 1A7C11
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.24h
+        - color: 2774A4
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.7d
+        - color: F63100
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.1month
+        - color: 6C59DC
+          item:
+            host: 'Nextcloud by HTTP'
+            key: nextcloud.users.active.1year
